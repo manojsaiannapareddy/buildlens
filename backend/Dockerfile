@@ -33,6 +33,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
+RUN mkdir -p /app/var && chown 10001:10001 /app/var
 USER buildlens
 EXPOSE 8000
 

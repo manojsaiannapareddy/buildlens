@@ -97,3 +97,13 @@ async def test_missing_token_fails_fast() -> None:
     )
     with pytest.raises(GitHubAuthError):
         GitHubClient(settings)
+
+
+@respx.mock
+async def test_expired_logs_raise_not_found() -> None:
+    """GitHub answers 410 Gone, not 404, once a run's logs have expired."""
+    respx.get(f"{BASE}/repos/o/r/actions/runs/1/logs").mock(return_value=httpx.Response(410))
+
+    async with GitHubClient(_settings()) as gh:
+        with pytest.raises(GitHubNotFoundError):
+            await gh.download_run_logs("o", "r", 1)

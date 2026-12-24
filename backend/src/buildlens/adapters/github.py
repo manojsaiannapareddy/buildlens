@@ -101,7 +101,7 @@ class GitHubClient:
             raise GitHubRateLimitError(datetime.fromtimestamp(reset, tz=UTC))
         if response.status_code == 401:
             raise GitHubAuthError("GitHub rejected the credentials")
-        if response.status_code == 404:
+        if response.status_code in (404, 410):
             raise GitHubNotFoundError(str(response.url))
         if response.status_code >= 400:
             raise GitHubError(f"GitHub returned {response.status_code} for {response.url}")

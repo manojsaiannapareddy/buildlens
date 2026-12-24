@@ -16,6 +16,7 @@ services:
       timeout: 5s
       retries: 10
   api:
+    env_file: backend/.env
     build:
       context: ./backend
     container_name: buildlens-api
@@ -30,6 +31,9 @@ services:
         condition: service_healthy
 
   worker:
+    volumes:
+      - logs-data:/app/var
+    env_file: backend/.env
     build:
       context: ./backend
     container_name: buildlens-worker
@@ -43,4 +47,5 @@ services:
         condition: service_healthy
 
 volumes:
+  logs-data:
   postgres-data:
