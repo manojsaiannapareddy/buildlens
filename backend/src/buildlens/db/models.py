@@ -120,6 +120,9 @@ class Job(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     conclusion: Mapped[RunConclusion | None] = mapped_column(_enum(RunConclusion, "job_conclusion"))
     steps: Mapped[dict | list | None] = mapped_column(JSONB)
     log_line_count: Mapped[int] = mapped_column(Integer, default=0)
+    signature: Mapped[str | None] = mapped_column(String(16), index=True)
+    signature_version: Mapped[int | None] = mapped_column(Integer)
+    errors: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
     workflow_run: Mapped["WorkflowRun"] = relationship("WorkflowRun", back_populates="jobs")
     __table_args__ = (
         UniqueConstraint(

@@ -5,6 +5,7 @@ DO NOTHING against the (repo, run, attempt) unique constraint, so a task
 delivered twice produces the same state as a task delivered once.
 """
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +27,8 @@ from buildlens.adapters.object_store import ObjectStore, make_object_store
 from buildlens.core.config import get_settings
 from buildlens.core.exceptions import TaskDeferred
 from buildlens.core.log_archive import job_log_line_counts, slug
+from buildlens.core.matching import sign_job, signature_columns
+from buildlens.core.signatures import Signature
 from buildlens.db.models import (
     IngestionTask,
     IngestState,
@@ -232,11 +235,20 @@ def archive_key(run: WorkflowRun) -> str:
     return f"repos/{run.repository_id}/runs/{run.id}/logs.zip"
 
 
+def _sign_failed_jobs(archive: bytes, jobs: list[JobInfo]) -> dict[int, Signature | None]:
+    return {
+        job.github_job_id: sign_job(archive, job.name)
+        for job in jobs
+        if job.conclusion == "failure"
+    }
+
+
 async def _record_jobs(
     session: AsyncSession,
     run: WorkflowRun,
     jobs: list[JobInfo],
     line_counts: dict[str, int],
+    signatures: dict[int, Signature | None],
 ) -> int:
     """Upsert this run's jobs. Re-ingestion overwrites rather than duplicates."""
     if not jobs:
@@ -253,6 +265,11 @@ async def _record_jobs(
             "conclusion": _job_conclusion(job.conclusion),
             "steps": job.steps,
             "log_line_count": line_counts.get(slug(job.name), 0),
+            **(
+                signature_columns(signatures[job.github_job_id])
+                if job.github_job_id in signatures
+                else {"signature": None, "signature_version": None, "errors": None}
+            ),
         }
         for job in jobs
     ]
@@ -267,6 +284,9 @@ async def _record_jobs(
             "conclusion": stmt.excluded.conclusion,
             "steps": stmt.excluded.steps,
             "log_line_count": stmt.excluded.log_line_count,
+            "signature": stmt.excluded.signature,
+            "signature_version": stmt.excluded.signature_version,
+            "errors": stmt.excluded.errors,
             # onupdate= does not fire for an INSERT ... ON CONFLICT, so the
             # timestamp is set here or it silently never moves.
             "updated_at": func.now(),
@@ -320,7 +340,10 @@ async def ingest_run(session: AsyncSession, task: IngestionTask) -> None:
         return
 
     run.raw_log_uri = await make_store().put(archive_key(run), archive)
-    await _record_jobs(session, run, jobs, job_log_line_counts(archive))
+    # Reading tens of thousands of log lines takes a moment, so it runs on a
+    # thread and leaves the event loop free for the scheduler.
+    signatures = await asyncio.to_thread(_sign_failed_jobs, archive, jobs)
+    await _record_jobs(session, run, jobs, job_log_line_counts(archive), signatures)
     run.ingest_state = IngestState.READY
 
     logger.info(

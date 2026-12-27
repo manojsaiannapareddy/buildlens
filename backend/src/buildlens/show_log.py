@@ -12,10 +12,13 @@ from buildlens.adapters.object_store import ObjectNotFoundError, make_object_sto
 from buildlens.core.config import get_settings
 from buildlens.core.job_logs import list_failed_jobs, load_job_log
 from buildlens.core.logging_setup import configure_logging
+from buildlens.core.matching import find_past_runs
 from buildlens.core.normalization import NormalizedLog, slice_lines
+from buildlens.db.models import Repository, WorkflowRun
 from buildlens.db.session import create_engine, create_session_factory
 
 LINES_BEFORE_ERROR = 60
+PAST_RUNS_SHOWN = 5
 
 
 def render(log: NormalizedLog, start: int | None = None, end: int | None = None) -> str:
@@ -29,6 +32,25 @@ def render(log: NormalizedLog, start: int | None = None, end: int | None = None)
     )
 
 
+def describe_past_runs(repo: Repository, past: list[WorkflowRun]) -> str:
+    """The answer to "have we seen this before?", with links."""
+    if not past:
+        return "NEW: no earlier run failed this way."
+    links = [
+        f"  {run.started_at:%Y-%m-%d}  "
+        f"https://github.com/{repo.owner}/{repo.name}/actions/runs/{run.github_run_id}"
+        for run in past[:PAST_RUNS_SHOWN]
+    ]
+    more = len(past) - len(links)
+    return "\n".join(
+        [
+            f"SEEN BEFORE in {len(past)} earlier runs:",
+            *links,
+            *([f"  and {more} more"] if more else []),
+        ]
+    )
+
+
 async def main(job_id: str | None = None, start: int | None = None, end: int | None = None) -> None:
     settings = get_settings()
     configure_logging(settings.model_copy(update={"log_level": "WARNING"}))
@@ -36,6 +58,14 @@ async def main(job_id: str | None = None, start: int | None = None, end: int | N
     try:
         async with create_session_factory(engine)() as session:
             jobs = await list_failed_jobs(session)
+            matches = [(run, job) for run, job in jobs if str(job.id).startswith(job_id or "-")]
+            history = ""
+            if len(matches) == 1:
+                run, job = matches[0]
+                repo = await session.get_one(Repository, run.repository_id)
+                if job.signature is not None:
+                    past = await find_past_runs(session, run, job)
+                    history = describe_past_runs(repo, past)
     finally:
         await engine.dispose()
 
@@ -45,7 +75,6 @@ async def main(job_id: str | None = None, start: int | None = None, end: int | N
         print(f"\n{len(jobs)} failed jobs in {len({run.id for run, _ in jobs})} runs")
         return
 
-    matches = [(run, job) for run, job in jobs if str(job.id).startswith(job_id)]
     if len(matches) != 1:
         sys.exit(f"{len(matches)} failed jobs match {job_id!r}; expected exactly one.")
     run, job = matches[0]
@@ -58,6 +87,8 @@ async def main(job_id: str | None = None, start: int | None = None, end: int | N
 
     print(f"{job.name}  [{job.step_name}]  run {run.github_run_id}, {log.raw_line_count} lines\n")
     print(render(log, start, end))
+    if history and start is None:
+        print(f"\n{history}")
 
 
 if __name__ == "__main__":
