@@ -27,7 +27,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Final
 
-REDACTION_VERSION: Final = 1
+REDACTION_VERSION: Final = 2
 
 # A candidate has to be long enough and mixed enough to be a credential rather
 # than a word. 4.0 bits/char sits above English prose and below base64 noise.
@@ -49,7 +49,7 @@ def _placeholder(name: str) -> str:
 # Ordered: the specific formats run before the generic entropy sweep, so a
 # recognized token is reported as what it is rather than as "high entropy".
 PATTERNS: Final[tuple[Pattern, ...]] = (
-    Pattern("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,255}\b")),
+    Pattern("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}(?:\.[A-Za-z0-9_-]+)*")),
     Pattern("github_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b")),
     Pattern(
         "aws_access_key_id",
@@ -72,10 +72,24 @@ PATTERNS: Final[tuple[Pattern, ...]] = (
         re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     ),
     Pattern(
+        "authorization",
+        re.compile(r"(?i)\b(?:bearer|authorization\s*[:=]\s*\w+)\s+([A-Za-z0-9._~+/=-]{16,})"),
+        group=1,
+    ),
+    Pattern(
+        "url_password",
+        re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]*:([^\s/@]{3,})@"),
+        group=1,
+    ),
+    # The lookbehind allows `DB_PASSWORD=` and `GITHUB_TOKEN=`, which a plain
+    # word boundary misses because `_` counts as a word character. A doubled
+    # colon is a Rust or C++ path (`token::tests`), not an assignment.
+    Pattern(
         "credential_assignment",
         re.compile(
-            r"(?i)\b(?:api[_-]?key|secret|token|password|passwd|pwd|auth)\b"
-            r"\s*[:=]\s*[\"']?([^\s\"']{8,})",
+            r"(?i)(?<![a-z])(?:api[_-]?key|(?:secret|access|private)[_-](?:access[_-])?key"
+            r"|secret|token|password|passwd|pwd|auth)"
+            r"[\"']?\s*(?::(?!:)|=)\s*[\"']?([^\s\"']{8,})",
         ),
         group=1,
     ),
@@ -86,6 +100,18 @@ _PEM_END = re.compile(r"-{5}END[A-Z ]*PRIVATE KEY-{5}")
 _ENTROPY_CANDIDATE = re.compile(rf"[A-Za-z0-9+/_-]{{{_ENTROPY_MIN_LENGTH},}}={{0,2}}")
 _ALL_HEX = re.compile(r"(?i)\A[0-9a-f]+\Z")
 _ALL_DIGITS = re.compile(r"\A[0-9]+\Z")
+
+# One word of a file path or identifier: `ruff`, `Linux`, `README`, `f401`,
+# `nonpep604annotation`, `2026`, or a short hash. Random strings mix case and
+# digits throughout, so they fail.
+_NAME_SEPARATOR = re.compile(r"[/_-]+")
+_NAME_WORD = re.compile(
+    r"\A(?:[A-Z]?[a-z]{1,45}[0-9]{0,4}"
+    r"|[a-z]{2,20}[0-9]{1,4}[a-z]{2,20}"
+    r"|[A-Z]{1,16}[0-9]{0,4}"
+    r"|[0-9]{1,10}"
+    r"|[0-9a-f]{4,16})\Z"
+)
 
 
 def shannon_entropy(value: str) -> float:
@@ -106,10 +132,22 @@ def _looks_like_a_digest(value: str) -> bool:
     return bool(_ALL_HEX.match(value) or _ALL_DIGITS.match(value))
 
 
+def _looks_like_a_name(value: str) -> bool:
+    """File paths and test names are long and varied, but built from words.
+
+    Every word has to pass. One random-looking piece, such as the token at the
+    end of a webhook URL, and the whole value is still redacted.
+    """
+    words = [word for word in _NAME_SEPARATOR.split(value) if word]
+    return len(words) > 1 and all(_NAME_WORD.match(word) for word in words)
+
+
 def _redact_high_entropy(line: str, counts: Counter[str]) -> str:
     def replace(match: re.Match[str]) -> str:
         value = match.group(0)
-        if _looks_like_a_digest(value) or shannon_entropy(value) < _ENTROPY_THRESHOLD:
+        if _looks_like_a_digest(value) or _looks_like_a_name(value):
+            return value
+        if shannon_entropy(value) < _ENTROPY_THRESHOLD:
             return value
         counts["high_entropy"] += 1
         return _placeholder("high_entropy")

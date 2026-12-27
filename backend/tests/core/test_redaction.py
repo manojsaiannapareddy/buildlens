@@ -132,3 +132,42 @@ def test_fr6_secrets_do_not_survive_the_full_pipeline(name: str) -> None:
 
     assert secret not in log.to_text()
     assert log.redactions
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "GITHUB_TOKEN={}",
+        "DB_PASSWORD={}",
+        "SECRET_KEY={}",
+        '"api_key": "{}"',
+        "Authorization: Bearer {}",
+        "postgres://bob:{}@db.internal/app",
+    ],
+)
+def test_fr6_named_credentials_are_redacted(line: str) -> None:
+    """`_` is a word character, so a plain word boundary misses DB_PASSWORD."""
+    lines, _ = redact_lines([line.format("hunter2abcxyzxyz")])
+
+    assert "hunter2" not in lines[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "   --> crates/ty_python_semantic/src/types/infer/builder.rs:120:5",
+        "FAIL ty_python_semantic::mdtest rule_nonpep604annotationunion_path_new_up007_2_py_expects",
+        "PASS token::tokens::tests::tokens_after_offset_at_token_end",
+    ],
+)
+def test_fr6_paths_and_test_names_survive(line: str) -> None:
+    """These are what a diagnosis cites. Taken from real astral-sh/ruff logs."""
+    assert redact_lines([line]) == ([line], {})
+
+
+def test_fr6_a_secret_inside_a_path_is_still_redacted() -> None:
+    """One random piece is enough to redact, however ordinary the rest looks."""
+    secret = "a8Kd93LmQz71XvBn04TrYw6P"
+    lines, _ = redact_lines([f"POST https://hooks.slack.com/services/T0001/B0002/{secret}"])
+
+    assert secret not in lines[0]
