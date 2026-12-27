@@ -17,6 +17,7 @@ exhaustively.
 import io
 import re
 import zipfile
+from collections.abc import Iterator
 from pathlib import PurePosixPath
 
 import structlog
@@ -60,17 +61,9 @@ def count_lines(data: bytes) -> int:
     return newlines if data.endswith(b"\n") else newlines + 1
 
 
-def job_log_line_counts(archive: bytes) -> dict[str, int]:
-    """Map each job's slug to the number of log lines it produced.
-
-    Whole-job files win over the sum of their step files: the same lines
-    appear in both, and the whole-job file also carries output emitted
-    between steps.
-    """
-    whole_job: dict[str, int] = {}
-    by_step: dict[str, int] = {}
+def _read_text_entries(archive: bytes) -> Iterator[tuple[PurePosixPath, bytes]]:
+    """Yield each log file in the archive, enforcing the safety bounds."""
     decompressed = 0
-
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
             entries = bundle.infolist()
@@ -93,16 +86,53 @@ def job_log_line_counts(archive: bytes) -> dict[str, int]:
                 decompressed += len(data)
                 if decompressed > MAX_UNCOMPRESSED_BYTES:
                     raise LogArchiveError("Archive expanded past the size limit")
-
-                lines = count_lines(data)
-                if len(path.parts) == 1:
-                    whole_job[slug(path.stem)] = lines
-                else:
-                    key = slug(path.parts[0])
-                    by_step[key] = by_step.get(key, 0) + lines
+                yield path, data
     except zipfile.BadZipFile as exc:
         raise LogArchiveError("Run log archive is not a readable zip") from exc
 
+
+def job_log_line_counts(archive: bytes) -> dict[str, int]:
+    """Map each job's slug to the number of log lines it produced.
+
+    Whole-job files win over the sum of their step files: the same lines
+    appear in both, and the whole-job file also carries output emitted
+    between steps.
+    """
+    whole_job: dict[str, int] = {}
+    by_step: dict[str, int] = {}
+    total_bytes = 0
+
+    for path, data in _read_text_entries(archive):
+        total_bytes += len(data)
+        lines = count_lines(data)
+        if len(path.parts) == 1:
+            whole_job[slug(path.stem)] = lines
+        else:
+            key = slug(path.parts[0])
+            by_step[key] = by_step.get(key, 0) + lines
+
     counts = by_step | whole_job
-    logger.info("log_archive.read", jobs=len(counts), bytes=decompressed)
+    logger.info("log_archive.read", jobs=len(counts), bytes=total_bytes)
     return counts
+
+
+def read_job_log(archive: bytes, job_name: str) -> bytes | None:
+    """Return one job's whole raw log, or None if the archive has no file for it.
+
+    A job name containing a slash may come back with the slash deleted, replaced
+    or read as a folder, so names are compared a second time on letters and
+    digits alone. The exact match goes first: `(1, 12)` and `(11, 2)` would
+    otherwise be confused.
+    """
+    wanted = slug(job_name)
+    wanted_loosely = wanted.replace("-", "")
+    loose_match: bytes | None = None
+    for path, data in _read_text_entries(archive):
+        if len(path.parts) == 1 and slug(path.stem) == wanted:
+            return data
+        # Whole-job files are numbered (`3_build.txt`); step folders are not.
+        if _LEADING_INDEX.match(path.parts[0]):
+            name = slug("-".join(path.with_suffix("").parts))
+            if name.replace("-", "") == wanted_loosely:
+                loose_match = data
+    return loose_match

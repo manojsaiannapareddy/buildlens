@@ -40,7 +40,7 @@ from buildlens.db.models import (
 
 logger = structlog.get_logger()
 
-BACKFILL_RUN_LIMIT = 50
+BACKFILL_RUN_LIMIT = 300
 POLL_RUN_LIMIT = 20
 
 

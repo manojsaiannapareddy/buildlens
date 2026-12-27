@@ -11,6 +11,7 @@ from buildlens.core.log_archive import (
     LogArchiveError,
     count_lines,
     job_log_line_counts,
+    read_job_log,
     slug,
 )
 
@@ -165,3 +166,36 @@ def test_real_github_names_match_their_archive_entries(job_name: str, archive_en
     not have. Every one of these silently counted zero lines before the fix.
     """
     assert slug(job_name) == slug(PurePosixPath(archive_entry).stem)
+
+
+def test_read_job_log_returns_the_whole_job_file() -> None:
+    archive = _zip(
+        {
+            "0_lint.txt": b"lint\n",
+            "1_build (3.12).txt": b"whole job\n",
+            "build (3.12)/1_Run tests.txt": b"one step\n",
+        }
+    )
+
+    assert read_job_log(archive, "build (3.12)") == b"whole job\n"
+    assert read_job_log(archive, "deploy") is None
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "3_Fuzz for new panicstimeouts.txt",
+        "3_Fuzz for new panics_timeouts.txt",
+        "3_Fuzz for new panics/timeouts.txt",
+    ],
+)
+def test_read_job_log_finds_a_job_with_a_slash_in_its_name(entry: str) -> None:
+    archive = _zip({entry: b"log\n", "Fuzz for new panics/1_Run.txt": b"one step\n"})
+
+    assert read_job_log(archive, "Fuzz for new panics/timeouts") == b"log\n"
+
+
+def test_read_job_log_prefers_the_exact_name() -> None:
+    archive = _zip({"0_test (1, 12).txt": b"right\n", "1_test (11, 2).txt": b"wrong\n"})
+
+    assert read_job_log(archive, "test (1, 12)") == b"right\n"
